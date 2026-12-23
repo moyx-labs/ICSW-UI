@@ -1972,7 +1972,7 @@ function SaveManager:BuildServerSection(tab)
 		Title = "Hop Mode",
 		Description = "Choose which public server to join",
 		Icon = "shuffle",
-		Values = { "Random", "Lowest (Solo)", "Highest (Active)" },
+		Values = { "Random", "Lowest", "Highest" },
 		Default = 1,
 		Multi = false,
 		Searchable = false,
