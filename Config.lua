@@ -1817,7 +1817,32 @@ function SaveManager:BuildMiscSection(tab)
     end
 end
 
+function SaveManager:_ResolveTab(tab, title, icon)
+	if tab then
+		return tab
+	end
+	local window = self.Library and self.Library.CreatedWindow
+	if not window then
+		return nil
+	end
+	if type(window.Tabs) == "table" then
+		for _, existing in pairs(window.Tabs) do
+			if type(existing) == "table" and existing.Title == title then
+				return existing
+			end
+		end
+	end
+	if type(window.AddTab) == "function" then
+		return window:AddTab({ Title = title, Icon = icon })
+	end
+	return nil
+end
+
 function SaveManager:BuildServerSection(tab)
+	tab = self:_ResolveTab(tab, "Server", "server")
+	if not tab then
+		return nil
+	end
 	local Players = game:GetService("Players")
 	local TeleportService = game:GetService("TeleportService")
 	local HttpService = game:GetService("HttpService")
@@ -2320,6 +2345,8 @@ function SaveManager:BuildServerSection(tab)
 	if self.Library and type(self.Library.OnUnload) == "table" and self.Library.OnUnload.Connect then
 		self.Library.OnUnload:Connect(CleanupServerSection)
 	end
+
+	return tab
 end
 
 return SaveManager
