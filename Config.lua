@@ -1044,7 +1044,32 @@ function SaveManager:_RefreshDropdown(select)
 	self:_UpdateStatus()
 end
 
+function SaveManager:_ResolveTab(tab, title, icon)
+	if tab then
+		return tab
+	end
+	local window = self.Library and self.Library.CreatedWindow
+	if not window then
+		return nil
+	end
+	if type(window.Tabs) == "table" then
+		for _, existing in pairs(window.Tabs) do
+			if type(existing) == "table" and existing.Title == title then
+				return existing
+			end
+		end
+	end
+	if type(window.AddTab) == "function" then
+		return window:AddTab({ Title = title, Icon = icon })
+	end
+	return nil
+end
+
 function SaveManager:BuildConfigSection(tab)
+	tab = self:_ResolveTab(tab, "Settings", "settings")
+	if not tab then
+		return nil
+	end
 	self:BuildFolderTree()
 	self:_InitAutoSaveState()
 
@@ -1355,9 +1380,14 @@ function SaveManager:BuildConfigSection(tab)
 
 	self:_UpdateStatus()
 	self:_StartAutoSaveLoop()
+	return tab
 end
 
 function SaveManager:BuildMiscSection(tab)
+	tab = self:_ResolveTab(tab, "Misc", "box")
+	if not tab then
+		return nil
+	end
     local Players = game:GetService("Players")
     local LP = Players.LocalPlayer
     local RunService = game:GetService("RunService")
@@ -1815,27 +1845,8 @@ function SaveManager:BuildMiscSection(tab)
             getgenv().ICSW_WalkSpeedHook = false
         end)
     end
-end
 
-function SaveManager:_ResolveTab(tab, title, icon)
-	if tab then
-		return tab
-	end
-	local window = self.Library and self.Library.CreatedWindow
-	if not window then
-		return nil
-	end
-	if type(window.Tabs) == "table" then
-		for _, existing in pairs(window.Tabs) do
-			if type(existing) == "table" and existing.Title == title then
-				return existing
-			end
-		end
-	end
-	if type(window.AddTab) == "function" then
-		return window:AddTab({ Title = title, Icon = icon })
-	end
-	return nil
+    return tab
 end
 
 function SaveManager:BuildServerSection(tab)
