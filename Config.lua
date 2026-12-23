@@ -1817,4 +1817,509 @@ function SaveManager:BuildMiscSection(tab)
     end
 end
 
+function SaveManager:BuildServerSection(tab)
+	local Players = game:GetService("Players")
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local GuiService = game:GetService("GuiService")
+	local VirtualUser = game:GetService("VirtualUser")
+
+	local cloneref = cloneref or function(o)
+		return o
+	end
+
+	local LocalPlayer = Players.LocalPlayer
+	local PlaceId = game.PlaceId
+	local GameId = game.GameId
+	local JobId = game.JobId
+	local CacheFile = "ServerTools_Visited.json"
+	local GlobalStore = (typeof(getgenv) == "function" and getgenv()) or _G
+
+	if type(GlobalStore.__ICSW_ServerSection_Cleanup) == "function" then
+		pcall(GlobalStore.__ICSW_ServerSection_Cleanup)
+		GlobalStore.__ICSW_ServerSection_Cleanup = nil
+	end
+
+	local function ReadVisitedCache()
+		local visited = {}
+		if readfile and isfile and isfile(CacheFile) then
+			local ok, data = pcall(function()
+				return HttpService:JSONDecode(readfile(CacheFile))
+			end)
+			if ok and type(data) == "table" then
+				local currentDay = os.date("!*t").yday
+				if data._day == currentDay and type(data.servers) == "table" then
+					visited = data.servers
+				end
+			end
+		end
+		return visited
+	end
+
+	local function SaveVisitedCache(visited)
+		if writefile then
+			pcall(function()
+				local payload = {
+					_day = os.date("!*t").yday,
+					servers = visited,
+				}
+				writefile(CacheFile, HttpService:JSONEncode(payload))
+			end)
+		end
+	end
+
+	local function RejoinCurrent()
+		self:_Notify("Info", "Rejoining", "Reconnecting to instance...")
+		task.wait(0.3)
+		local ok = pcall(function()
+			TeleportService:TeleportToPlaceInstance(PlaceId, JobId, LocalPlayer)
+		end)
+		if not ok then
+			pcall(function()
+				TeleportService:Teleport(PlaceId, LocalPlayer)
+			end)
+		end
+	end
+
+	local function CopyText(text, successMsg)
+		if typeof(setclipboard) == "function" then
+			local ok = pcall(setclipboard, text)
+			if ok then
+				self:_Notify("Success", "Copied", successMsg)
+			else
+				self:_Notify("Error", "Error", "Failed to copy to clipboard")
+			end
+		else
+			self:_Notify("Error", "Error", "Clipboard not supported")
+		end
+	end
+
+	local StatusSection = tab:AddSection("Current Server", true)
+
+	StatusSection:AddParagraph("ServerInfoDisplay", {
+		Title = "Instance Info",
+		Icon = "server",
+		Style = "Info",
+		Content = "Loading...",
+		AutoUpdate = {
+			Interval = 1,
+			Source = function()
+				if self.Library and self.Library.Unloaded then
+					return nil
+				end
+				return string.format(
+					"PlaceId : %d\nGameId  : %d\nJobId   : %s\nPlayers : %d  |  Time : %s",
+					PlaceId,
+					GameId,
+					JobId,
+					#Players:GetPlayers(),
+					os.date("%H:%M:%S")
+				)
+			end,
+		},
+	})
+
+	StatusSection:AddButtonGroup({
+		Buttons = {
+			{
+				Title = "Rejoin Server",
+				Icon = "refresh-cw",
+				Style = "Primary",
+				Callback = function()
+					self:_Confirm("Rejoin?", "Reconnect to current server instance?", function()
+						task.spawn(RejoinCurrent)
+					end)
+				end,
+			},
+			{
+				Title = "Copy JobId",
+				Icon = "copy",
+				Callback = function()
+					CopyText(JobId, "JobId copied to clipboard")
+				end,
+			},
+		},
+	})
+
+	StatusSection:AddButtonGroup({
+		Buttons = {
+			{
+				Title = "Copy Place & GameId",
+				Icon = "hash",
+				Callback = function()
+					local text = string.format("PlaceId = %d\nGameId = %d", PlaceId, GameId)
+					CopyText(text, string.format("PlaceId: %d | GameId: %d", PlaceId, GameId))
+				end,
+			},
+			{
+				Title = "Copy TP Script",
+				Icon = "code",
+				Callback = function()
+					local scriptText = string.format(
+						'game:GetService("TeleportService"):TeleportToPlaceInstance(%d, "%s", game:GetService("Players").LocalPlayer)',
+						PlaceId,
+						JobId
+					)
+					CopyText(scriptText, "Teleport script copied to clipboard")
+				end,
+			},
+		},
+	})
+
+	local HopSection = tab:AddSection("Server Hop", true)
+
+	local HopModeDropdown = HopSection:AddDropdown("HopModeSelect", {
+		Title = "Hop Mode",
+		Description = "Choose which public server to join",
+		Icon = "shuffle",
+		Values = { "Random", "Lowest (Solo)", "Highest (Active)" },
+		Default = 1,
+		Multi = false,
+		Searchable = false,
+	})
+
+	local function RawFetch(url)
+		local ok, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if ok and type(body) == "string" and body ~= "" then
+			return body
+		end
+		local requestFunc = (syn and syn.request) or request or http_request or (http and http.request)
+		if requestFunc then
+			local reqOk, res = pcall(requestFunc, { Url = url, Method = "GET" })
+			if reqOk and type(res) == "table" and type(res.Body) == "string" then
+				return res.Body
+			end
+		end
+		return nil
+	end
+
+	local HopButton
+	local hopping = false
+
+	local function ExecuteHop()
+		if hopping then
+			return
+		end
+		hopping = true
+		if HopButton then
+			HopButton:Lock("Searching...")
+		end
+
+		local ok, err = pcall(function()
+			local selected = tostring(HopModeDropdown.Value or "Random")
+			local mode = "random"
+			if selected:find("Lowest") then
+				mode = "lowest"
+			elseif selected:find("Highest") then
+				mode = "highest"
+			end
+
+			self:_Notify("Info", "Hopping", "Finding candidate servers...")
+
+			local visited = ReadVisitedCache()
+			if not table.find(visited, JobId) then
+				table.insert(visited, JobId)
+			end
+
+			local cursor = nil
+			local candidateServers = {}
+			local maxPages = 4
+
+			for _ = 1, maxPages do
+				local base = "https://games.roblox.com/v1/games/" .. PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
+				local url = cursor and (base .. "&cursor=" .. cursor) or base
+				local body = RawFetch(url)
+				if not body then
+					break
+				end
+
+				local decodeOk, parsed = pcall(function()
+					return HttpService:JSONDecode(body)
+				end)
+				if not decodeOk or type(parsed) ~= "table" or type(parsed.data) ~= "table" then
+					break
+				end
+
+				for _, srv in ipairs(parsed.data) do
+					local srvId = tostring(srv.id)
+					local playing = tonumber(srv.playing) or 0
+					local maxPlrs = tonumber(srv.maxPlayers) or 0
+
+					if srvId ~= JobId and playing < maxPlrs and not table.find(visited, srvId) then
+						table.insert(candidateServers, {
+							id = srvId,
+							playing = playing,
+							maxPlayers = maxPlrs,
+							ping = tonumber(srv.ping) or 999,
+						})
+					end
+				end
+
+				cursor = parsed.nextPageCursor
+				if not cursor or cursor == "null" or cursor == "" then
+					break
+				end
+				task.wait(0.15)
+			end
+
+			if #candidateServers == 0 then
+				self:_Notify("Warning", "No New Server", "Clearing cache and rejoining random server...")
+				SaveVisitedCache({ JobId })
+				TeleportService:Teleport(PlaceId, LocalPlayer)
+				return
+			end
+
+			if mode == "lowest" then
+				table.sort(candidateServers, function(a, b)
+					return a.playing < b.playing
+				end)
+			elseif mode == "highest" then
+				table.sort(candidateServers, function(a, b)
+					return a.playing > b.playing
+				end)
+			else
+				for i = #candidateServers, 2, -1 do
+					local j = math.random(1, i)
+					candidateServers[i], candidateServers[j] = candidateServers[j], candidateServers[i]
+				end
+			end
+
+			local target = candidateServers[1]
+			table.insert(visited, target.id)
+			SaveVisitedCache(visited)
+
+			self:_Notify("Success", "Server Found", string.format("Joining (%d/%d plrs, %dms ping)", target.playing, target.maxPlayers, target.ping))
+			task.wait(0.4)
+			TeleportService:TeleportToPlaceInstance(PlaceId, target.id, LocalPlayer)
+		end)
+
+		if not ok then
+			self:_Notify("Error", "Hop Failed", tostring(err))
+		end
+
+		hopping = false
+		if HopButton then
+			HopButton:Unlock()
+		end
+	end
+
+	HopButton = HopSection:AddButton({
+		Title = "Hop Now",
+		Description = "Finds a new server and skips recently visited ones",
+		Icon = "arrow-right-left",
+		LockedTitle = "Searching...",
+		Callback = function()
+			task.spawn(ExecuteHop)
+		end,
+	})
+
+	local JoinSection = tab:AddSection("Direct Join", false)
+
+	local TargetJobInput = JoinSection:AddInput("TargetJobInputId", {
+		Title = "Target JobId",
+		Description = "Paste a server JobId to join directly",
+		Placeholder = "Paste JobId here...",
+		Icon = "key-round",
+		Numeric = false,
+		Finished = false,
+		ClearOnFocusLost = false,
+	})
+
+	local JoinButton
+	JoinButton = JoinSection:AddButton({
+		Title = "Join JobId",
+		Description = "Teleport directly to the entered JobId",
+		Icon = "log-in",
+		LockedTitle = "Joining...",
+		Callback = function()
+			local inputJobId = TargetJobInput.Value
+			if type(inputJobId) ~= "string" or inputJobId:gsub("%s+", "") == "" then
+				self:_Notify("Error", "Empty JobId", "Please enter a valid JobId")
+				return
+			end
+
+			local cleanJobId = inputJobId:match("^%s*(.-)%s*$")
+			if JoinButton then
+				JoinButton:Lock("Joining...")
+			end
+
+			task.spawn(function()
+				self:_Notify("Info", "Joining", "Teleporting to " .. cleanJobId:sub(1, 12) .. "...")
+				task.wait(0.3)
+				local ok, err = pcall(function()
+					TeleportService:TeleportToPlaceInstance(PlaceId, cleanJobId, LocalPlayer)
+				end)
+				if not ok then
+					self:_Notify("Error", "TP Failed", tostring(err))
+				end
+				if JoinButton then
+					JoinButton:Unlock()
+				end
+			end)
+		end,
+	})
+
+	local ProtectSection = tab:AddSection("Protection", true)
+
+	local autoRejoinConnection = nil
+	local antiAfkEnabled = false
+	local antiAfkFallbackConn = nil
+	local disabledIdledConns = {}
+	local serverReady = false
+
+	local function BindAutoRejoin()
+		if autoRejoinConnection then
+			return
+		end
+		autoRejoinConnection = GuiService.ErrorMessageChanged:Connect(function(msg)
+			if type(msg) == "string" and msg == "" then
+				return
+			end
+			local ok = pcall(function()
+				TeleportService:TeleportToPlaceInstance(PlaceId, JobId, LocalPlayer)
+			end)
+			if not ok then
+				pcall(function()
+					TeleportService:Teleport(PlaceId, LocalPlayer)
+				end)
+			end
+		end)
+	end
+
+	local function UnbindAutoRejoin()
+		if autoRejoinConnection then
+			pcall(function()
+				autoRejoinConnection:Disconnect()
+			end)
+			autoRejoinConnection = nil
+		end
+	end
+
+	local function EnableAntiAfk()
+		if antiAfkEnabled then
+			return
+		end
+		antiAfkEnabled = true
+		local player = cloneref(Players).LocalPlayer
+		if not player then
+			return
+		end
+		local ok = pcall(function()
+			for _, connection in pairs(getconnections(player.Idled)) do
+				if connection.Enabled ~= false then
+					table.insert(disabledIdledConns, connection)
+				end
+				connection:Disable()
+			end
+		end)
+		if ok then
+			return
+		end
+		table.clear(disabledIdledConns)
+		local okConn, conn = pcall(function()
+			return player.Idled:Connect(function()
+				if not antiAfkEnabled then
+					return
+				end
+				local currentCamera = cloneref(workspace).CurrentCamera
+				if currentCamera then
+					pcall(function()
+						local vu = cloneref(VirtualUser)
+						vu:Button2Down(Vector2.zero, currentCamera.CFrame)
+						task.wait(1)
+						if antiAfkEnabled then
+							vu:Button2Up(Vector2.zero, currentCamera.CFrame)
+						end
+					end)
+				end
+			end)
+		end)
+		if okConn and conn then
+			antiAfkFallbackConn = conn
+		end
+	end
+
+	local function DisableAntiAfk()
+		if not antiAfkEnabled and not antiAfkFallbackConn and #disabledIdledConns == 0 then
+			return
+		end
+		antiAfkEnabled = false
+		if antiAfkFallbackConn then
+			pcall(function()
+				antiAfkFallbackConn:Disconnect()
+			end)
+			antiAfkFallbackConn = nil
+		end
+		if #disabledIdledConns > 0 then
+			for _, connection in ipairs(disabledIdledConns) do
+				pcall(function()
+					connection:Enable()
+				end)
+			end
+			table.clear(disabledIdledConns)
+		end
+	end
+
+	local AutoRejoinToggle = ProtectSection:AddToggle("AutoRejoinToggleId", {
+		Title = "Auto-Rejoin",
+		Description = "Reconnects automatically if disconnected",
+		Icon = "shield-check",
+		Default = true,
+		Callback = function(val)
+			if val then
+				BindAutoRejoin()
+				if serverReady then
+					self:_Notify("Success", "Protected", "Auto-rejoin enabled")
+				end
+			else
+				UnbindAutoRejoin()
+				if serverReady then
+					self:_Notify("Info", "Unprotected", "Auto-rejoin disabled")
+				end
+			end
+		end,
+	})
+
+	local AntiAfkToggle = ProtectSection:AddToggle("AntiAfkToggleId", {
+		Title = "Anti-AFK",
+		Description = "Prevents idle kick while enabled",
+		Icon = "clock",
+		Default = true,
+		Callback = function(val)
+			if val then
+				EnableAntiAfk()
+				if serverReady then
+					self:_Notify("Success", "Protected", "Anti-AFK enabled")
+				end
+			else
+				DisableAntiAfk()
+				if serverReady then
+					self:_Notify("Info", "Unprotected", "Anti-AFK disabled")
+				end
+			end
+		end,
+	})
+
+	if AutoRejoinToggle.Value then
+		BindAutoRejoin()
+	end
+	if AntiAfkToggle.Value then
+		EnableAntiAfk()
+	end
+	serverReady = true
+
+	local function CleanupServerSection()
+		UnbindAutoRejoin()
+		DisableAntiAfk()
+	end
+
+	GlobalStore.__ICSW_ServerSection_Cleanup = CleanupServerSection
+
+	if self.Library and type(self.Library.OnUnload) == "table" and self.Library.OnUnload.Connect then
+		self.Library.OnUnload:Connect(CleanupServerSection)
+	end
+end
+
 return SaveManager
