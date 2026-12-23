@@ -47,7 +47,7 @@ SaveManager.Strings = {
 		list_desc = "Pick one to load, update or delete",
 		name_title = "Name",
 		name_desc = "Empty = update the picked one, or make a new one if none picked",
-		name_placeholder = "Name...",
+		name_placeholder = "...",
 
 		btn_save = "Save",
 		btn_load = "Load",
